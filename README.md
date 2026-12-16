@@ -33,6 +33,7 @@ I wanted to understand how payment companies make sure money is never created or
 ```
 
 ## Testing
+I Will use JUnit to write intial tests for each aspect of my implementation before writing each implmentation
 (how to run the tests, and what they cover)
 
 ## What I'd add next
