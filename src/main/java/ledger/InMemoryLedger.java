@@ -29,6 +29,11 @@ public class InMemoryLedger implements ILedger{
         return account;
     }
 
+    @Override
+    public synchronized Account getAccount(UUID accountId) {
+        return findAccount(accountId);
+    }
+
     private void addAccount(Account account) {
         accounts.put(account.id(), account);
         accountEntries.put(account.id(), new ArrayList<Entry>());

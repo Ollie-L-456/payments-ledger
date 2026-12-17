@@ -18,6 +18,8 @@ public interface ILedger {
 
     Account createAccount(String name, AccountType type, String currency);
 
+    Account getAccount(UUID accountId);
+
     /**
      * Atomically posts a balanced transaction.
      * Idempotent: posting the same idempotencyKey again returns the original transaction.

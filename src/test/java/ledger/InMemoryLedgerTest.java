@@ -40,10 +40,10 @@ public class InMemoryLedgerTest {
 
     // ---------- Helpers ----------
 
-    // Posts the given entries with a fresh idempotency key. effectiveAt may be null (meaning "now").
-    private Transaction post(Instant effectiveAt, EntryRequest... entries) {
+    // Posts the given entries with a fresh idempotency key and the given type. effectiveAt may be null (meaning "now").
+    private Transaction post(Instant effectiveAt, TransactionType type, EntryRequest... entries) {
         return ledger.postTransaction(new PostTransactionRequest(
-                UUID.randomUUID().toString(), "test", effectiveAt, List.of(entries)));
+                type, UUID.randomUUID().toString(), "test", effectiveAt, List.of(entries)));
     }
 
     // Money arrives from outside: the bank's cash goes up (debit) and the business owes the customer (credit).
@@ -52,14 +52,14 @@ public class InMemoryLedgerTest {
     }
 
     private Transaction depositAt(Account customer, long amount, Instant effectiveAt) {
-        return post(effectiveAt,
+        return post(effectiveAt, TransactionType.DEPOSIT,
                 new EntryRequest(bank.id(), amount),
                 new EntryRequest(customer.id(), -amount));
     }
 
     // One customer pays another: the payer is debited, the payee credited.
     private Transaction pay(Account from, Account to, long amount) {
-        return post(null,
+        return post(null, TransactionType.TRANSFER,
                 new EntryRequest(from.id(), amount),
                 new EntryRequest(to.id(), -amount));
     }
@@ -111,7 +111,7 @@ public class InMemoryLedgerTest {
         Account fees = ledger.createAccount("Fees", AccountType.REVENUE, "GBP");
         deposit(alice, 10000);
 
-        post(null,
+        post(null, TransactionType.ADJUSTMENT,
                 new EntryRequest(alice.id(), 3050),
                 new EntryRequest(bob.id(), -3000),
                 new EntryRequest(fees.id(), -50));
@@ -126,7 +126,7 @@ public class InMemoryLedgerTest {
     // Entries that don't sum to zero would create or destroy money, so they're rejected.
     @Test
     void unbalancedTransactionIsRejected() {
-        assertThrows(UnbalancedTransactionException.class, () -> post(null,
+        assertThrows(UnbalancedTransactionException.class, () -> post(null, TransactionType.ADJUSTMENT,
                 new EntryRequest(bank.id(), 1000),
                 new EntryRequest(alice.id(), -500)));
     }
@@ -134,14 +134,14 @@ public class InMemoryLedgerTest {
     // A single entry can never balance with anything.
     @Test
     void singleEntryIsRejected() {
-        assertThrows(UnbalancedTransactionException.class, () -> post(null,
+        assertThrows(UnbalancedTransactionException.class, () -> post(null, TransactionType.ADJUSTMENT,
                 new EntryRequest(bank.id(), 500)));
     }
 
     // Every entry must point at an account that exists.
     @Test
     void unknownAccountInEntryIsRejected() {
-        assertThrows(AccountNotFoundException.class, () -> post(null,
+        assertThrows(AccountNotFoundException.class, () -> post(null, TransactionType.ADJUSTMENT,
                 new EntryRequest(bank.id(), 500),
                 new EntryRequest(UUID.randomUUID(), -500)));
     }
@@ -181,7 +181,7 @@ public class InMemoryLedgerTest {
     void businessAccountsAreNotLimited() {
         Account cash = ledger.createAccount("Cash", AccountType.ASSET, "GBP");
 
-        post(null,
+        post(null, TransactionType.ADJUSTMENT,
                 new EntryRequest(cash.id(), 5000),
                 new EntryRequest(bank.id(), -5000));
 
@@ -193,7 +193,7 @@ public class InMemoryLedgerTest {
     // Retrying with the same key returns the original transaction instead of creating a new one.
     @Test
     void sameKeyReturnsOriginalTransaction() {
-        PostTransactionRequest request = new PostTransactionRequest("key-1", "deposit", null, List.of(
+        PostTransactionRequest request = new PostTransactionRequest(TransactionType.DEPOSIT, "key-1", "deposit", null, List.of(
                 new EntryRequest(bank.id(), 10000),
                 new EntryRequest(alice.id(), -10000)));
 
@@ -206,7 +206,7 @@ public class InMemoryLedgerTest {
     // Retrying with the same key must not move the money a second time.
     @Test
     void sameKeyOnlyMovesMoneyOnce() {
-        PostTransactionRequest request = new PostTransactionRequest("key-1", "deposit", null, List.of(
+        PostTransactionRequest request = new PostTransactionRequest(TransactionType.DEPOSIT, "key-1", "deposit", null, List.of(
                 new EntryRequest(bank.id(), 10000),
                 new EntryRequest(alice.id(), -10000)));
 
@@ -317,5 +317,27 @@ public class InMemoryLedgerTest {
 
         assertEquals(1, entries.size());
         assertEquals(middle.id(), entries.get(0).transactionId());
+    }
+
+    // ---------- 7. Transaction types ----------
+
+    // The ledger stores the type the caller gave it, unchanged.
+    @Test
+    void postedTransactionKeepsItsType() {
+        Transaction depositTx = deposit(alice, 10000);
+
+        assertEquals(TransactionType.DEPOSIT, depositTx.type());
+        assertEquals(TransactionType.DEPOSIT, ledger.getTransaction(depositTx.id()).orElseThrow().type());
+    }
+
+    // A reversal is created by the ledger itself, so the ledger labels it REVERSAL.
+    @Test
+    void reversalHasReversalType() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        Transaction reversal = ledger.reverseTransaction(payment.id(), "reverse-1");
+
+        assertEquals(TransactionType.REVERSAL, reversal.type());
     }
 }
