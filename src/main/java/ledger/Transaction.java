@@ -11,6 +11,7 @@ public record Transaction(
         UUID id,
         String idempotencyKey,
         String description,
+        TransactionType type,
         Instant effectiveAt,
         List<Entry> entries,
         UUID reversesId) {

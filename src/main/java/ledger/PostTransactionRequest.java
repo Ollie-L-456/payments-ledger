@@ -8,6 +8,7 @@ import java.util.List;
  * The Transaction class is the lower level abstraction of the program.
  * */
 public record PostTransactionRequest(
+        TransactionType type,
         String idempotencyKey,
         String description,
         Instant effectiveAt,

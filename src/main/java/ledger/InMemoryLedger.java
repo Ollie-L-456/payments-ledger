@@ -57,7 +57,7 @@ public class InMemoryLedger implements ILedger{
         checkBalanced(entries);
         checkSufficientFunds(entries);
 
-        Transaction transaction = new Transaction(transactionId, request.idempotencyKey(), request.description(), ((request.effectiveAt() != null) ? request.effectiveAt() : Instant.now()), entries, null);
+        Transaction transaction = new Transaction(transactionId, request.idempotencyKey(), request.description(), request.type(), ((request.effectiveAt() != null) ? request.effectiveAt() : Instant.now()), entries, null);
         addTransaction(transaction);
         return transaction;
     }
@@ -85,7 +85,7 @@ public class InMemoryLedger implements ILedger{
         checkSufficientFunds(entries);
 
         String description = "Reversal of: " + transactionId + " (" + transaction.description() + ")";
-        Transaction reverse = new Transaction(reverseId, idempotencyKey, description, Instant.now(), entries, transactionId);
+        Transaction reverse = new Transaction(reverseId, idempotencyKey, description, TransactionType.REVERSAL, Instant.now(), entries, transactionId);
         addTransaction(reverse);
         return reverse;
     }
