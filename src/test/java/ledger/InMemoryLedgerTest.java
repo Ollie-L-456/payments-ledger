@@ -1,0 +1,321 @@
+package ledger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import ledger.exceptions.AccountNotFoundException;
+import ledger.exceptions.InsufficientFundsException;
+import ledger.exceptions.TransactionNotFoundException;
+import ledger.exceptions.UnbalancedTransactionException;
+
+public class InMemoryLedgerTest {
+
+    private static final Instant JAN_1 = Instant.parse("2026-01-01T12:00:00Z");
+    private static final Instant JAN_15 = Instant.parse("2026-01-15T12:00:00Z");
+    private static final Instant FEB_1 = Instant.parse("2026-02-01T12:00:00Z");
+    private static final Instant FEB_15 = Instant.parse("2026-02-15T12:00:00Z");
+    private static final Instant MAR_1 = Instant.parse("2026-03-01T12:00:00Z");
+
+    private InMemoryLedger ledger;
+    private Account bank;
+    private Account alice;
+    private Account bob;
+
+    // Runs before every @Test, so each test starts with a fresh, empty ledger.
+    @BeforeEach
+    void setUp() {
+        ledger = new InMemoryLedger();
+        bank = ledger.createAccount("Bank", AccountType.ASSET, "GBP");
+        alice = ledger.createAccount("Alice", AccountType.LIABILITY, "GBP");
+        bob = ledger.createAccount("Bob", AccountType.LIABILITY, "GBP");
+    }
+
+    // ---------- Helpers ----------
+
+    // Posts the given entries with a fresh idempotency key. effectiveAt may be null (meaning "now").
+    private Transaction post(Instant effectiveAt, EntryRequest... entries) {
+        return ledger.postTransaction(new PostTransactionRequest(
+                UUID.randomUUID().toString(), "test", effectiveAt, List.of(entries)));
+    }
+
+    // Money arrives from outside: the bank's cash goes up (debit) and the business owes the customer (credit).
+    private Transaction deposit(Account customer, long amount) {
+        return depositAt(customer, amount, null);
+    }
+
+    private Transaction depositAt(Account customer, long amount, Instant effectiveAt) {
+        return post(effectiveAt,
+                new EntryRequest(bank.id(), amount),
+                new EntryRequest(customer.id(), -amount));
+    }
+
+    // One customer pays another: the payer is debited, the payee credited.
+    private Transaction pay(Account from, Account to, long amount) {
+        return post(null,
+                new EntryRequest(from.id(), amount),
+                new EntryRequest(to.id(), -amount));
+    }
+
+    private static Money gbp(long amount) {
+        return new Money(amount, "GBP");
+    }
+
+    // ---------- 1. Accounts and balances ----------
+
+    // A freshly created account has no entries, so its balance is zero.
+    @Test
+    void newAccountHasZeroBalance() {
+        assertEquals(gbp(0), ledger.getBalance(alice.id()));
+    }
+
+    // Asking for the balance of an id the ledger never created is an error, not a zero balance.
+    @Test
+    void unknownAccountThrows() {
+        assertThrows(AccountNotFoundException.class, () -> ledger.getBalance(UUID.randomUUID()));
+    }
+
+    // A deposit shows as a positive balance for both the customer (LIABILITY) and the bank (ASSET),
+    // which checks toNormalBalance flips the customer's raw credit.
+    @Test
+    void depositIncreasesCustomerAndBankBalance() {
+        deposit(alice, 10000);
+
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(10000), ledger.getBalance(bank.id()));
+    }
+
+    // ---------- 2. Payments ----------
+
+    // A payment takes money from the payer and gives the same amount to the payee.
+    @Test
+    void paymentMovesMoneyBetweenCustomers() {
+        deposit(alice, 10000);
+
+        pay(alice, bob, 3000);
+
+        assertEquals(gbp(7000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(3000), ledger.getBalance(bob.id()));
+    }
+
+    // A transaction can touch more than two accounts: here a payment with a fee to the business.
+    @Test
+    void paymentWithFeeTouchesThreeAccounts() {
+        Account fees = ledger.createAccount("Fees", AccountType.REVENUE, "GBP");
+        deposit(alice, 10000);
+
+        post(null,
+                new EntryRequest(alice.id(), 3050),
+                new EntryRequest(bob.id(), -3000),
+                new EntryRequest(fees.id(), -50));
+
+        assertEquals(gbp(6950), ledger.getBalance(alice.id()));
+        assertEquals(gbp(3000), ledger.getBalance(bob.id()));
+        assertEquals(gbp(50), ledger.getBalance(fees.id()));
+    }
+
+    // ---------- 3. Validation ----------
+
+    // Entries that don't sum to zero would create or destroy money, so they're rejected.
+    @Test
+    void unbalancedTransactionIsRejected() {
+        assertThrows(UnbalancedTransactionException.class, () -> post(null,
+                new EntryRequest(bank.id(), 1000),
+                new EntryRequest(alice.id(), -500)));
+    }
+
+    // A single entry can never balance with anything.
+    @Test
+    void singleEntryIsRejected() {
+        assertThrows(UnbalancedTransactionException.class, () -> post(null,
+                new EntryRequest(bank.id(), 500)));
+    }
+
+    // Every entry must point at an account that exists.
+    @Test
+    void unknownAccountInEntryIsRejected() {
+        assertThrows(AccountNotFoundException.class, () -> post(null,
+                new EntryRequest(bank.id(), 500),
+                new EntryRequest(UUID.randomUUID(), -500)));
+    }
+
+    // A customer can't spend more than they hold.
+    @Test
+    void overspendingIsRejected() {
+        deposit(alice, 5000);
+
+        assertThrows(InsufficientFundsException.class, () -> pay(alice, bob, 6000));
+    }
+
+    // Spending exactly the balance is allowed and leaves zero (the boundary of the funds check).
+    @Test
+    void spendingExactBalanceIsAllowed() {
+        deposit(alice, 5000);
+
+        pay(alice, bob, 5000);
+
+        assertEquals(gbp(0), ledger.getBalance(alice.id()));
+        assertEquals(gbp(5000), ledger.getBalance(bob.id()));
+    }
+
+    // A rejected transaction must leave no trace: nothing is half-written.
+    @Test
+    void rejectedTransactionChangesNothing() {
+        deposit(alice, 5000);
+
+        assertThrows(InsufficientFundsException.class, () -> pay(alice, bob, 6000));
+
+        assertEquals(gbp(5000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // Only customer (LIABILITY) accounts have an overdraft limit; business accounts can go negative.
+    @Test
+    void businessAccountsAreNotLimited() {
+        Account cash = ledger.createAccount("Cash", AccountType.ASSET, "GBP");
+
+        post(null,
+                new EntryRequest(cash.id(), 5000),
+                new EntryRequest(bank.id(), -5000));
+
+        assertEquals(gbp(-5000), ledger.getBalance(bank.id()));
+    }
+
+    // ---------- 4. Idempotency ----------
+
+    // Retrying with the same key returns the original transaction instead of creating a new one.
+    @Test
+    void sameKeyReturnsOriginalTransaction() {
+        PostTransactionRequest request = new PostTransactionRequest("key-1", "deposit", null, List.of(
+                new EntryRequest(bank.id(), 10000),
+                new EntryRequest(alice.id(), -10000)));
+
+        Transaction first = ledger.postTransaction(request);
+        Transaction second = ledger.postTransaction(request);
+
+        assertEquals(first.id(), second.id());
+    }
+
+    // Retrying with the same key must not move the money a second time.
+    @Test
+    void sameKeyOnlyMovesMoneyOnce() {
+        PostTransactionRequest request = new PostTransactionRequest("key-1", "deposit", null, List.of(
+                new EntryRequest(bank.id(), 10000),
+                new EntryRequest(alice.id(), -10000)));
+
+        ledger.postTransaction(request);
+        ledger.postTransaction(request);
+
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+    }
+
+    // ---------- 5. Reversals ----------
+
+    // Reversing a payment puts both balances back where they were.
+    @Test
+    void reversalRestoresBalances() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        ledger.reverseTransaction(payment.id(), "reverse-1");
+
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // The reversal is a new, stored transaction that records which transaction it undoes.
+    @Test
+    void reversalRecordsOriginal() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        Transaction reversal = ledger.reverseTransaction(payment.id(), "reverse-1");
+
+        assertEquals(payment.id(), reversal.reversesId());
+        assertTrue(ledger.getTransaction(reversal.id()).isPresent());
+    }
+
+    // Reversing the same transaction again, even with a different key, must not refund it twice.
+    @Test
+    void reversingTwiceDoesNotDoubleRefund() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        Transaction first = ledger.reverseTransaction(payment.id(), "reverse-1");
+        Transaction second = ledger.reverseTransaction(payment.id(), "reverse-2");
+
+        assertEquals(first.id(), second.id());
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // Reversing a transaction id the ledger has never seen is an error.
+    @Test
+    void reversingUnknownTransactionThrows() {
+        assertThrows(TransactionNotFoundException.class,
+                () -> ledger.reverseTransaction(UUID.randomUUID(), "reverse-1"));
+    }
+
+    // Reversals go through the same funds check: undoing a deposit the customer already spent is rejected.
+    @Test
+    void reversingSpentDepositIsRejected() {
+        Transaction depositTx = deposit(alice, 10000);
+        pay(alice, bob, 10000);
+
+        assertThrows(InsufficientFundsException.class,
+                () -> ledger.reverseTransaction(depositTx.id(), "reverse-1"));
+    }
+
+    // ---------- 6. Time ----------
+
+    // A balance "as of" a date ignores transactions that happened after it.
+    @Test
+    void balanceAsOfExcludesLaterTransactions() {
+        depositAt(alice, 5000, JAN_1);
+        depositAt(alice, 3000, FEB_1);
+
+        assertEquals(gbp(5000), ledger.getBalanceAsOf(alice.id(), JAN_15));
+        assertEquals(gbp(8000), ledger.getBalanceAsOf(alice.id(), FEB_15));
+    }
+
+    // A transaction at exactly the "as of" time is included.
+    @Test
+    void balanceAsOfIncludesTransactionAtExactTime() {
+        depositAt(alice, 5000, JAN_1);
+
+        assertEquals(gbp(5000), ledger.getBalanceAsOf(alice.id(), JAN_1));
+    }
+
+    // getEntries only returns entries whose transaction falls inside the range.
+    @Test
+    void getEntriesReturnsOnlyEntriesInRange() {
+        depositAt(alice, 1000, JAN_1);
+        Transaction middle = depositAt(alice, 2000, FEB_1);
+        depositAt(alice, 3000, MAR_1);
+
+        List<Entry> entries = ledger.getEntries(alice.id(), JAN_15, FEB_15);
+
+        assertEquals(1, entries.size());
+        assertEquals(middle.id(), entries.get(0).transactionId());
+    }
+
+    // Both ends of the range are exclusive: entries at exactly "from" or "to" aren't returned.
+    @Test
+    void getEntriesExcludesBoundaries() {
+        depositAt(alice, 1000, JAN_1);
+        Transaction middle = depositAt(alice, 2000, FEB_1);
+        depositAt(alice, 3000, MAR_1);
+
+        List<Entry> entries = ledger.getEntries(alice.id(), JAN_1, MAR_1);
+
+        assertEquals(1, entries.size());
+        assertEquals(middle.id(), entries.get(0).transactionId());
+    }
+}

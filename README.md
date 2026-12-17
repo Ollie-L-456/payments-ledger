@@ -13,6 +13,7 @@ I wanted to understand how payment companies make sure money is never created or
 - Idempotent transfers via an `Idempotency-Key` header, so retries never double-charge
 - Overdraft protection
 - Amounts stored as integer minor units (pennies) to avoid floating-point errors
+- Intentionally excluded a balance field in Account to limit potential scams from anyone able to change an account field
 
 ## API
 | Method | Endpoint | Description |
