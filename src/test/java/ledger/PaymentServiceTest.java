@@ -1,5 +1,6 @@
 package ledger;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -51,6 +52,10 @@ public class PaymentServiceTest {
 
     private Transaction transfer(Account from, Account to, long amount) {
         return service.transfer(transferRequest(from, to, gbp(amount)));
+    }
+
+    private Transaction withdraw(Account customer, long amount) {
+        return service.withdraw(customer.id(), gbp(amount), newKey(), "Test withdrawal");
     }
 
     // =====================================================================
@@ -237,4 +242,77 @@ public class PaymentServiceTest {
 
         assertThrows(ValidationException.class, () -> service.refund(depositTx.id(), newKey()));
     }
+
+    //------------Withdrawals----------------
+
+    // Tests the balances are correctly adjusted.
+    @Test
+    void withdrawalDecreasesCustomerAndBankBalance() {
+        Transaction deposit = deposit(alice, 10000);
+        Transaction withdrawal = withdraw(alice, 500);
+
+        assertAll("Balance of Accounts:",
+            () -> assertEquals(ledger.getBalance(alice.id()), gbp(9500)),
+            () -> assertEquals(ledger.getBalance(bank.id()), gbp(9500))
+        );
+    }
+
+    // Checks the transaction type is correctly recorded as "Withdrawal"
+    @Test
+    void transactionTypeWithdrawal() {
+        Transaction deposit = deposit(alice, 10000);
+        Transaction withdrawal = withdraw(alice, 500);
+        assertEquals(TransactionType.WITHDRAWAL, withdrawal.type());
+    }
+
+    // Withdrawing too much from an account throws InsuffientFundsException
+    @Test
+    void overWithdrawal() {
+        Transaction deposit = deposit(bob, 100);
+        assertThrows(InsufficientFundsException.class, () -> withdraw(bob, 500));
+    }
+
+    // Cannot withdraw an amount of 0 or less
+    @Test
+    void withdrawalValueOfZeroAndNegative() {
+        Transaction deposit = deposit(bob, 100);
+
+        assertAll("Check Errors are thrown: ",
+            () -> assertThrows(ValidationException.class, () -> withdraw(bob, 0)),
+            () -> assertThrows(ValidationException.class, () -> withdraw(bob, -50))
+        );
+    }
+
+    // Checks Currency of customer balance and withdrawal request must be the same
+    @Test
+    void withdrawalOfDifferentCurrency() {
+        Transaction deposit = deposit(alice, 10000);
+        assertThrows(CurrencyMismatchException.class, () -> service.withdraw(alice.id(), new Money(1000, "USD"), newKey(), "USD deposit"));
+    }
+
+    // Checks the withdrawal is idempotent
+    @Test
+    void idempotencyTest() {
+        String key = newKey();
+        Transaction deposit = deposit(alice, 10000);
+        service.withdraw(alice.id(), gbp(500), key, "validTransaction");
+        service.withdraw(alice.id(), gbp(500), key, "idempotencyKey rejects");
+        assertEquals(ledger.getBalance(alice.id()), gbp(9500));
+    }
+
+    // Checks non-customer accounts cannot withdraw
+    @Test
+    void nonCustomerWithdrawal() {
+        assertThrows(ValidationException.class, () -> withdraw(bank, 500));
+    }
+
+    // Checks withdrawals cannot be refunded
+    @Test
+    void refundingWithdrawal() {
+        Transaction deposit = deposit(alice, 10000);
+        Transaction withdrawal = withdraw(alice, 9500);
+        assertThrows(ValidationException.class, () -> service.refund(withdrawal.id(), newKey()));
+    }
+
+
 }
