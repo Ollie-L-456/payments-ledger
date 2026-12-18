@@ -6,14 +6,15 @@ import ledger.exceptions.CurrencyMismatchException;
 import ledger.exceptions.ValidationException;
 import ledger.exceptions.LedgerException;
 import ledger.exceptions.TransactionNotFoundException;
+import ledger.exceptions.InsufficientFundsException;
 
 public class PaymentService {
     private final ILedger ledger;
-    private final UUID bankId;
+    private final UUID settlementAccountId;
 
     public PaymentService(ILedger ledger, UUID bank) {
         this.ledger = ledger;
-        this.bankId = bank;
+        this.settlementAccountId = bank;
     }
 
     public Transaction deposit(UUID accountId, Money amount, String idempotencyKey, String description) {
@@ -21,12 +22,24 @@ public class PaymentService {
     
         Account account = ledger.getAccount(accountId);
         EntryRequest customer = new EntryRequest(accountId, -amount.amount());
-        EntryRequest bank = new EntryRequest(bankId, amount.amount());
-        if (!account.currency().equals(ledger.getAccount(bankId).currency())) throw new CurrencyMismatchException("At the moment Bank's can only accept local currency");
+        EntryRequest settlementAccount = new EntryRequest(settlementAccountId, amount.amount());
+        if (!account.currency().equals(ledger.getAccount(settlementAccountId).currency())) throw new CurrencyMismatchException("At the moment Bank's can only accept local currency");
 
         if (!account.currency().equals(amount.currency())) throw new CurrencyMismatchException("Currency on deposit and user account do not match");
 
-        return post(TransactionType.DEPOSIT, idempotencyKey, null, description, customer, bank);
+        return post(TransactionType.DEPOSIT, idempotencyKey, null, description, customer, settlementAccount);
+    }
+
+
+    public Transaction withdraw(UUID accountId, Money amount, String idempotencyKey, String description) {
+        Account account = ledger.getAccount(accountId);
+        if (amount.amount() <= 0) throw new ValidationException("You must withdraw a postitive value.");
+        if (!account.currency().equals(amount.currency())) throw new CurrencyMismatchException("Cannot withdraw a different currency than the account's currency");
+        if(!account.type().equals(AccountType.LIABILITY)) throw new ValidationException("Can only withdraw from a liability account.");
+        
+        EntryRequest customer = new EntryRequest(accountId, amount.amount());
+        EntryRequest settlementAccount = new EntryRequest(settlementAccountId, -amount.amount());
+        return post(TransactionType.WITHDRAWAL, idempotencyKey, null, description, customer, settlementAccount);
     }
 
     /**
