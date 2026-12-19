@@ -15,11 +15,13 @@ import ledger.exceptions.TransactionNotFoundException;
 import ledger.exceptions.CurrencyMismatchException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.UnbalancedTransactionException;
+import ledger.exceptions.IdempotencyConflictException;
 
 public class InMemoryLedger implements ILedger{
     private final Map<UUID, Account> accounts = new HashMap<>();
     private final Map<UUID, Transaction> transactions = new HashMap<>();
     private final Map<String, Transaction> transactionsByIdempotencyKey = new HashMap<>();
+    private final Map<String, PostTransactionRequest> requestByIdempotencyKey = new HashMap<>();
     private final Map<UUID, List<Entry>> accountEntries = new HashMap<>();
 
     @Override
@@ -49,8 +51,12 @@ public class InMemoryLedger implements ILedger{
 
     @Override
     public synchronized Transaction postTransaction(PostTransactionRequest request) {
-        if (transactionsByIdempotencyKey.get(request.idempotencyKey()) != null) {
-            return transactionsByIdempotencyKey.get(request.idempotencyKey());
+        Transaction existing = transactionsByIdempotencyKey.get(request.idempotencyKey());
+        if (existing != null) {
+            if (!request.equals(requestByIdempotencyKey.get(request.idempotencyKey()))) {
+                throw new IdempotencyConflictException("Idempotency key " + request.idempotencyKey() + " was already used for a different transaction");
+            }
+            return existing;
         }
         UUID transactionId = UUID.randomUUID();
         List<Entry> entries = new ArrayList<>();
@@ -64,13 +70,19 @@ public class InMemoryLedger implements ILedger{
 
         Transaction transaction = new Transaction(transactionId, request.idempotencyKey(), request.description(), request.type(), ((request.effectiveAt() != null) ? request.effectiveAt() : Instant.now()), entries, null);
         addTransaction(transaction);
+        requestByIdempotencyKey.put(request.idempotencyKey(), request);
         return transaction;
     }
 
     @Override
     public synchronized Transaction reverseTransaction(UUID transactionId, String idempotencyKey) {
-        if (transactionsByIdempotencyKey.get(idempotencyKey) != null) {
-            return transactionsByIdempotencyKey.get(idempotencyKey);
+        Transaction existing = transactionsByIdempotencyKey.get(idempotencyKey);
+        if (existing != null) {
+            if (!transactionId.equals(existing.reversesId())) {
+                throw new IdempotencyConflictException(
+                        "Idempotency key " + idempotencyKey + " was already used for a different request");
+            }
+            return existing;
         }
         for (Transaction transaction: transactions.values()) {
             if (transactionId.equals(transaction.reversesId())) return transaction;

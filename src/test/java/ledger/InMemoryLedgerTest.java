@@ -15,6 +15,7 @@ import ledger.exceptions.AccountNotFoundException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.TransactionNotFoundException;
 import ledger.exceptions.UnbalancedTransactionException;
+import ledger.exceptions.IdempotencyConflictException;
 
 public class InMemoryLedgerTest {
 
@@ -339,5 +340,116 @@ public class InMemoryLedgerTest {
         Transaction reversal = ledger.reverseTransaction(payment.id(), "reverse-1");
 
         assertEquals(TransactionType.REVERSAL, reversal.type());
+    }
+
+    // ---------------------- 8. Idempotency Conflicts ------------------------------
+
+    // Same key with different amounts
+    @Test
+    void sameKeyDifferentAmounts() {
+        deposit(alice, 10000);
+        PostTransactionRequest request1 = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(bob.id(), -1000),
+                new EntryRequest(alice.id(), 1000)));
+        
+        PostTransactionRequest request2 = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(bob.id(), -500),
+                new EntryRequest(alice.id(), 500)));
+        ledger.postTransaction(request1);
+        assertThrows(IdempotencyConflictException.class, () -> ledger.postTransaction(request2));
+    }
+
+    // Same key, same amount, but different accounts: still a different request, so it's a conflict.
+    @Test
+    void sameKeyDifferentAccountsIsConflict() {
+        Account carol = ledger.createAccount("Carol", AccountType.LIABILITY, "GBP");
+        deposit(alice, 10000);
+        PostTransactionRequest toBob = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 1000),
+                new EntryRequest(bob.id(), -1000)));
+        PostTransactionRequest toCarol = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 1000),
+                new EntryRequest(carol.id(), -1000)));
+
+        ledger.postTransaction(toBob);
+
+        assertThrows(IdempotencyConflictException.class, () -> ledger.postTransaction(toCarol));
+    }
+
+    // A rejected conflicting request must leave no trace: only the original moved money.
+    @Test
+    void conflictChangesNoBalances() {
+        Account carol = ledger.createAccount("Carol", AccountType.LIABILITY, "GBP");
+        deposit(alice, 10000);
+        PostTransactionRequest toBob = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 1000),
+                new EntryRequest(bob.id(), -1000)));
+        PostTransactionRequest toCarol = new PostTransactionRequest(TransactionType.TRANSFER, "key-1", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 5000),
+                new EntryRequest(carol.id(), -5000)));
+
+        ledger.postTransaction(toBob);
+        assertThrows(IdempotencyConflictException.class, () -> ledger.postTransaction(toCarol));
+
+        assertEquals(gbp(9000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(1000), ledger.getBalance(bob.id()));
+        assertEquals(gbp(0), ledger.getBalance(carol.id()));
+    }
+
+    // ---------- Reversal keys ----------
+
+    // Retrying a reversal with the same key and the same transaction returns the original reversal.
+    @Test
+    void retriedReversalReturnsOriginalReversal() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        Transaction first = ledger.reverseTransaction(payment.id(), "reverse-1");
+        Transaction second = ledger.reverseTransaction(payment.id(), "reverse-1");
+
+        assertEquals(first.id(), second.id());
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+    }
+
+    // Using one reversal key to reverse a *different* transaction is a conflict: the second payment
+    // must not be silently left un-reversed while the caller is told it succeeded.
+    @Test
+    void reversalKeyReusedForDifferentTransactionIsConflict() {
+        deposit(alice, 10000);
+        Transaction paymentOne = pay(alice, bob, 3000);
+        Transaction paymentTwo = pay(alice, bob, 2000);
+
+        ledger.reverseTransaction(paymentOne.id(), "reverse-1");
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> ledger.reverseTransaction(paymentTwo.id(), "reverse-1"));
+        assertEquals(gbp(2000), ledger.getBalance(bob.id()));
+    }
+
+    // A key already used to post a transaction can't be reused for a reversal.
+    @Test
+    void postedKeyReusedForReversalIsConflict() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+        PostTransactionRequest other = new PostTransactionRequest(TransactionType.TRANSFER, "shared-key", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 100),
+                new EntryRequest(bob.id(), -100)));
+        ledger.postTransaction(other);
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> ledger.reverseTransaction(payment.id(), "shared-key"));
+    }
+
+    // And the other way round: a reversal's key can't be reused to post a new transaction.
+    @Test
+    void reversalKeyReusedForPostIsConflict() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+        ledger.reverseTransaction(payment.id(), "shared-key");
+        PostTransactionRequest other = new PostTransactionRequest(TransactionType.TRANSFER, "shared-key", "transfer", null, List.of(
+                new EntryRequest(alice.id(), 100),
+                new EntryRequest(bob.id(), -100)));
+
+        assertThrows(IdempotencyConflictException.class, () -> ledger.postTransaction(other));
     }
 }
