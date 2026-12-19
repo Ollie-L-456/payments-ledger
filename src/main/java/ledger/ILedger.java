@@ -9,6 +9,7 @@ import ledger.exceptions.AccountNotFoundException;
 import ledger.exceptions.CurrencyMismatchException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.UnbalancedTransactionException;
+import ledger.exceptions.IdempotencyConflictException;
 
 /**
  * A double-entry ledger. This is the only way money moves.
@@ -28,10 +29,13 @@ public interface ILedger {
      * @throws AccountNotFoundException if an account id is unknown
      * @throws CurrencyMismatchException if an entry's currency differs from its account's
      * @throws InsufficientFundsException if an account would go below its allowed minimum
+     * @throws IdempotencyConflictException if the idempotency key was already used for a different request
      */
     Transaction postTransaction(PostTransactionRequest request);
 
-    /** Posts a new transaction that exactly offsets the original. Never edits or deletes. */
+    /** Posts a new transaction that exactly offsets the original. Never edits or deletes.
+     *  @throws IdempotencyConflictException if the key is used for a different transaction
+     */
     Transaction reverseTransaction(UUID transactionId, String idempotencyKey);
 
     Money getBalance(UUID accountId);

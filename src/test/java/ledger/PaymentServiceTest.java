@@ -295,8 +295,8 @@ public class PaymentServiceTest {
     void idempotencyTest() {
         String key = newKey();
         Transaction deposit = deposit(alice, 10000);
-        service.withdraw(alice.id(), gbp(500), key, "validTransaction");
-        service.withdraw(alice.id(), gbp(500), key, "idempotencyKey rejects");
+        service.withdraw(alice.id(), gbp(500), key, "Cash withdrawal");
+        service.withdraw(alice.id(), gbp(500), key, "Cash withdrawal");
         assertEquals(ledger.getBalance(alice.id()), gbp(9500));
     }
 
