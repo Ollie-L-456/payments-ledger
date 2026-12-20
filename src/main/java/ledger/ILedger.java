@@ -10,6 +10,8 @@ import ledger.exceptions.CurrencyMismatchException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.UnbalancedTransactionException;
 import ledger.exceptions.IdempotencyConflictException;
+import ledger.exceptions.AccountNotActiveException;
+import ledger.exceptions.ValidationException;
 
 /**
  * A double-entry ledger. This is the only way money moves.
@@ -30,11 +32,14 @@ public interface ILedger {
      * @throws CurrencyMismatchException if an entry's currency differs from its account's
      * @throws InsufficientFundsException if an account would go below its allowed minimum
      * @throws IdempotencyConflictException if the idempotency key was already used for a different request
+     * @throws ValidationException if a transaction uses effective at and the transaction type is not an "Adjustment"
+     * @throws AccountNotActiveException if the account is not active.
      */
     Transaction postTransaction(PostTransactionRequest request);
 
     /** Posts a new transaction that exactly offsets the original. Never edits or deletes.
      *  @throws IdempotencyConflictException if the key is used for a different transaction
+     * @throws AccountNotActiveException if the account is not active.
      */
     Transaction reverseTransaction(UUID transactionId, String idempotencyKey);
 
@@ -45,4 +50,21 @@ public interface ILedger {
     Optional<Transaction> getTransaction(UUID transactionId);
 
     List<Entry> getEntries(UUID accountId, Instant from, Instant to);
+
+    /**
+     * Stops all money moving into or out of the account. Balances and history stay readable.
+     * @throws ValidationException if the account is closed
+     */
+    Account freezeAccount(UUID accountId);
+
+    /**
+     * Makes a frozen account active again.
+     * @throws ValidationException if the account is closed (closing is permanent)
+     */
+    Account unfreezeAccount(UUID accountId);
+
+    /**
+     * @throws ValidationException if the account's balance is not zero or already closed.
+     */
+    Account closeAccount(UUID accountId);
 }

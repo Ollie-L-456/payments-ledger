@@ -17,6 +17,7 @@ import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.UnbalancedTransactionException;
 import ledger.exceptions.IdempotencyConflictException;
 import ledger.exceptions.ValidationException;
+import ledger.exceptions.AccountNotActiveException;
 
 public class InMemoryLedger implements ILedger{
     private final Map<UUID, Account> accounts = new HashMap<>();
@@ -27,7 +28,7 @@ public class InMemoryLedger implements ILedger{
 
     @Override
     public synchronized Account createAccount(String name, AccountType type, String currency) {
-        Account account = new Account(UUID.randomUUID(), name, type, currency, Instant.now());
+        Account account = new Account(UUID.randomUUID(), name, type, currency, Instant.now(), AccountStatus.ACTIVE);
         addAccount(account);
         return account;
     }
@@ -71,6 +72,7 @@ public class InMemoryLedger implements ILedger{
             Entry entry = new Entry(UUID.randomUUID(), transactionId, eRequest.accountId(), new Money(eRequest.amount(), currency));
             entries.add(entry);
         }
+        checkAccountActive(entries);
         checkBalanced(entries);
         checkSufficientFunds(entries);
 
@@ -104,6 +106,7 @@ public class InMemoryLedger implements ILedger{
             Entry reverseEntry = new Entry(UUID.randomUUID(), reverseId, entry.accountId(), reverseBalance);
             entries.add(reverseEntry);
         }
+        checkAccountActive(entries);
         checkBalanced(entries);
         checkSufficientFunds(entries);
 
@@ -202,5 +205,43 @@ public class InMemoryLedger implements ILedger{
             }
         }
         return entries;
+    }
+
+    @Override
+    public synchronized Account freezeAccount(UUID accountId) {
+        Account account = findAccount(accountId);
+        if (account.status() == AccountStatus.CLOSED) throw new ValidationException("Cannot freeze a closed account");
+        return withStatus(account, AccountStatus.FROZEN);
+    }
+
+    @Override
+    public synchronized Account unfreezeAccount(UUID accountId) {
+        Account account = findAccount(accountId);
+        if (account.status() == AccountStatus.CLOSED) throw new ValidationException("Cannot reopen a closed account");
+        return withStatus(account, AccountStatus.ACTIVE);
+    }
+
+    @Override
+    public synchronized Account closeAccount(UUID accountId) {
+        Account account = findAccount(accountId);
+        if (account.status() == AccountStatus.CLOSED) throw new ValidationException("Account is already closed.");
+        if (getBalance(accountId).amount() != 0) throw new ValidationException("Cannot close an account with a nonzero balance");
+        return withStatus(account, AccountStatus.CLOSED);
+    }
+
+    private Account withStatus(Account account, AccountStatus status) {
+        Account updated = new Account(account.id(), account.name(), account.type(),
+                account.currency(), account.createdAt(), status);
+        accounts.put(updated.id(), updated);
+        return updated;
+    }
+
+    private void checkAccountActive(List<Entry> entries) {
+        for (Entry entry: entries) {
+            Account account = findAccount(entry.accountId());
+            if (account.status() != AccountStatus.ACTIVE) {
+                throw new AccountNotActiveException("Account " + account.id() + " is " + account.status());
+            }
+        }
     }
 }
