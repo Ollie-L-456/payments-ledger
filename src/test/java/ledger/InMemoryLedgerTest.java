@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import ledger.exceptions.AccountNotActiveException;
 import ledger.exceptions.AccountNotFoundException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.TransactionNotFoundException;
@@ -528,5 +529,162 @@ public class InMemoryLedgerTest {
         ledger.postTransaction(new PostTransactionRequest(TransactionType.DEPOSIT, "key-1", "deposit", null, entries));
 
         assertEquals(gbp(5000), ledger.getBalance(alice.id()));
+    }
+
+    // ---------- 10. Account status ----------
+    // Status controls whether money can MOVE. Reading balances and history always works.
+    // Illegal status changes (e.g. reopening a closed account) are a ValidationException;
+    // trying to move money on a non-active account is an AccountNotActiveException.
+
+    // Every new account starts out active.
+    @Test
+    void newAccountIsActive() {
+        assertEquals(AccountStatus.ACTIVE, alice.status());
+    }
+
+    // Freezing returns the updated account, and the ledger remembers it.
+    @Test
+    void freezingChangesStatus() {
+        Account frozen = ledger.freezeAccount(alice.id());
+
+        assertEquals(AccountStatus.FROZEN, frozen.status());
+        assertEquals(AccountStatus.FROZEN, ledger.getAccount(alice.id()).status());
+    }
+
+    // A frozen account can't send money, and nothing moves.
+    @Test
+    void transferFromFrozenAccountIsRejected() {
+        deposit(alice, 10000);
+        ledger.freezeAccount(alice.id());
+
+        assertThrows(AccountNotActiveException.class, () -> pay(alice, bob, 3000));
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // A frozen account can't receive money either.
+    @Test
+    void transferToFrozenAccountIsRejected() {
+        deposit(alice, 10000);
+        ledger.freezeAccount(bob.id());
+
+        assertThrows(AccountNotActiveException.class, () -> pay(alice, bob, 3000));
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+    }
+
+    // Deposits are blocked too: status applies to every transaction type, not just transfers.
+    @Test
+    void depositToFrozenAccountIsRejected() {
+        ledger.freezeAccount(alice.id());
+
+        assertThrows(AccountNotActiveException.class, () -> deposit(alice, 5000));
+    }
+
+    // Reversals are blocked as well (strict for now): money can't be pushed into or out of a frozen account.
+    @Test
+    void reversalInvolvingFrozenAccountIsRejected() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+        ledger.freezeAccount(bob.id());
+
+        assertThrows(AccountNotActiveException.class,
+                () -> ledger.reverseTransaction(payment.id(), "reverse-1"));
+        assertEquals(gbp(3000), ledger.getBalance(bob.id()));
+    }
+
+    // Unfreezing makes the account usable again.
+    @Test
+    void unfrozenAccountCanTransferAgain() {
+        deposit(alice, 10000);
+        ledger.freezeAccount(alice.id());
+
+        Account unfrozen = ledger.unfreezeAccount(alice.id());
+        pay(alice, bob, 3000);
+
+        assertEquals(AccountStatus.ACTIVE, unfrozen.status());
+        assertEquals(gbp(7000), ledger.getBalance(alice.id()));
+    }
+
+    // Freezing doesn't hide anything: balances and history are still readable.
+    @Test
+    void frozenAccountCanStillBeRead() {
+        deposit(alice, 10000);
+        ledger.freezeAccount(alice.id());
+
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(1, ledger.getEntries(alice.id(), Instant.EPOCH, Instant.now().plusSeconds(1)).size());
+    }
+
+    // Closing an account that still holds money would strand the customer's funds.
+    @Test
+    void closingAccountWithBalanceIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> ledger.closeAccount(alice.id()));
+        assertEquals(AccountStatus.ACTIVE, ledger.getAccount(alice.id()).status());
+    }
+
+    // An empty account can be closed.
+    @Test
+    void closingEmptyAccountWorks() {
+        Account closed = ledger.closeAccount(bob.id());
+
+        assertEquals(AccountStatus.CLOSED, closed.status());
+        assertEquals(AccountStatus.CLOSED, ledger.getAccount(bob.id()).status());
+    }
+
+    // An account that was used and emptied back to zero can also be closed.
+    @Test
+    void closingAccountEmptiedToZeroWorks() {
+        deposit(alice, 5000);
+        pay(alice, bob, 5000);
+
+        Account closed = ledger.closeAccount(alice.id());
+
+        assertEquals(AccountStatus.CLOSED, closed.status());
+    }
+
+    // Once closed, nothing can be posted to the account.
+    @Test
+    void transferToClosedAccountIsRejected() {
+        deposit(alice, 10000);
+        ledger.closeAccount(bob.id());
+
+        assertThrows(AccountNotActiveException.class, () -> pay(alice, bob, 3000));
+    }
+
+    // Closing is permanent: a closed account can't be unfrozen back to active...
+    @Test
+    void closedAccountCannotBeReopened() {
+        ledger.closeAccount(bob.id());
+
+        assertThrows(ValidationException.class, () -> ledger.unfreezeAccount(bob.id()));
+        assertEquals(AccountStatus.CLOSED, ledger.getAccount(bob.id()).status());
+    }
+
+    // ...or frozen (which would let it be unfrozen later).
+    @Test
+    void closedAccountCannotBeFrozen() {
+        ledger.closeAccount(bob.id());
+
+        assertThrows(ValidationException.class, () -> ledger.freezeAccount(bob.id()));
+        assertEquals(AccountStatus.CLOSED, ledger.getAccount(bob.id()).status());
+    }
+
+    // History of a closed account is kept and readable.
+    @Test
+    void closedAccountCanStillBeRead() {
+        deposit(alice, 5000);
+        pay(alice, bob, 5000);
+        ledger.closeAccount(alice.id());
+
+        assertEquals(gbp(0), ledger.getBalance(alice.id()));
+        assertEquals(2, ledger.getEntries(alice.id(), Instant.EPOCH, Instant.now().plusSeconds(1)).size());
+    }
+
+    // Status changes on unknown accounts are errors, like every other lookup.
+    @Test
+    void freezingUnknownAccountThrows() {
+        assertThrows(AccountNotFoundException.class, () -> ledger.freezeAccount(UUID.randomUUID()));
     }
 }
