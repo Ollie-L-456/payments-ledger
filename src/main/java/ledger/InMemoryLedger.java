@@ -16,6 +16,7 @@ import ledger.exceptions.CurrencyMismatchException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.UnbalancedTransactionException;
 import ledger.exceptions.IdempotencyConflictException;
+import ledger.exceptions.ValidationException;
 
 public class InMemoryLedger implements ILedger{
     private final Map<UUID, Account> accounts = new HashMap<>();
@@ -58,6 +59,11 @@ public class InMemoryLedger implements ILedger{
             }
             return existing;
         }
+
+        if (request.effectiveAt() != null && request.type() != TransactionType.ADJUSTMENT) {
+            throw new ValidationException("Only adjustments can set effectiveAt; other transactions are posted now");
+        }
+
         UUID transactionId = UUID.randomUUID();
         List<Entry> entries = new ArrayList<>();
         for (EntryRequest eRequest: request.entries()) {

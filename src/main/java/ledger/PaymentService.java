@@ -70,7 +70,7 @@ public class PaymentService {
 
         EntryRequest senderEntry = new EntryRequest(request.senderAccountID(), request.amount().amount()); // Positive mean debit
         EntryRequest receiverEntry = new EntryRequest(request.receieverAccountID(), -request.amount().amount()); // Negative means Credit
-        return post(TransactionType.TRANSFER, request.idempotencyKey(), request.effectiveAt(), request.description(), senderEntry, receiverEntry);
+        return post(TransactionType.TRANSFER, request.idempotencyKey(), null, request.description(), senderEntry, receiverEntry);
     }
 
     private Transaction post(TransactionType type, String idempotencyKey, Instant effectiveAt, String description, EntryRequest... entries) {
