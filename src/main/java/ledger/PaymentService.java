@@ -11,10 +11,12 @@ import ledger.exceptions.InsufficientFundsException;
 public class PaymentService {
     private final ILedger ledger;
     private final UUID settlementAccountId;
+    private final UUID feeAccountId;
 
-    public PaymentService(ILedger ledger, UUID bank) {
+    public PaymentService(ILedger ledger, UUID bank, UUID feeAccountId) {
         this.ledger = ledger;
         this.settlementAccountId = bank;
+        this.feeAccountId = feeAccountId;
     }
 
     public Transaction deposit(UUID accountId, Money amount, String idempotencyKey, String description) {
@@ -68,9 +70,17 @@ public class PaymentService {
         String currency = request.amount().currency();
         if (!sender.currency().equals(currency) || !receiver.currency().equals(currency)) throw new CurrencyMismatchException("The Currency of the sender, receiver, and money being sent must all be the same.");
 
+        long fee = calculateFee(request);
         EntryRequest senderEntry = new EntryRequest(request.senderAccountID(), request.amount().amount()); // Positive mean debit
-        EntryRequest receiverEntry = new EntryRequest(request.receieverAccountID(), -request.amount().amount()); // Negative means Credit
-        return post(TransactionType.TRANSFER, request.idempotencyKey(), null, request.description(), senderEntry, receiverEntry);
+        EntryRequest receiverEntry = new EntryRequest(request.receieverAccountID(), -(request.amount().amount() - fee)); // Negative means Credit
+        EntryRequest feeEntry = new EntryRequest(feeAccountId, -fee);
+        return post(TransactionType.TRANSFER, request.idempotencyKey(), null, request.description(), senderEntry, receiverEntry, feeEntry);
+    }
+
+    private long calculateFee(TransferRequest request) {
+        long fee = (request.amount().amount() + 99) / 100;
+        if (request.amount().amount() <= Math.max(20, fee)) throw new ValidationException("The amount cannot be less than the fee");
+        return Math.max(20, fee);
     }
 
     private Transaction post(TransactionType type, String idempotencyKey, Instant effectiveAt, String description, EntryRequest... entries) {

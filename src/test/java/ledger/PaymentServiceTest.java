@@ -20,6 +20,7 @@ public class PaymentServiceTest {
     private Account bank;
     private Account alice;
     private Account bob;
+    private Account fees;
 
     // Runs before every @Test, so each test starts with a fresh ledger and service.
     @BeforeEach
@@ -28,7 +29,8 @@ public class PaymentServiceTest {
         bank = ledger.createAccount("Bank", AccountType.ASSET, "GBP");
         alice = ledger.createAccount("Alice", AccountType.LIABILITY, "GBP");
         bob = ledger.createAccount("Bob", AccountType.LIABILITY, "GBP");
-        service = new PaymentService(ledger, bank.id());
+        fees = ledger.createAccount("Fees", AccountType.REVENUE, "GBP");
+        service = new PaymentService(ledger, bank.id(), fees.id());
     }
 
     // ---------- Helpers ----------
@@ -83,7 +85,7 @@ public class PaymentServiceTest {
 
     // ---------- Transfers ----------
 
-    // A transfer takes money from the sender and gives the same amount to the receiver.
+    // A transfer takes money from the sender and gives it to the receiver, minus the fee.
     @Test
     void transferMovesMoneyBetweenCustomers() {
         deposit(alice, 10000);
@@ -91,7 +93,7 @@ public class PaymentServiceTest {
         transfer(alice, bob, 3000);
 
         assertEquals(gbp(7000), ledger.getBalance(alice.id()));
-        assertEquals(gbp(3000), ledger.getBalance(bob.id()));
+        assertEquals(gbp(2970), ledger.getBalance(bob.id()));
     }
 
     @Test
@@ -114,7 +116,8 @@ public class PaymentServiceTest {
 
         assertEquals(first.id(), second.id());
         assertEquals(gbp(7000), ledger.getBalance(alice.id()));
-        assertEquals(gbp(3000), ledger.getBalance(bob.id()));
+        assertEquals(gbp(2970), ledger.getBalance(bob.id()));
+        assertEquals(gbp(30), ledger.getBalance(fees.id()));   // the fee is charged once too
     }
 
     // The ledger's overdraft rule still applies when going through the service.
@@ -128,7 +131,7 @@ public class PaymentServiceTest {
 
     // ---------- Refunds ----------
 
-    // Refunding a transfer puts both customers back where they were.
+    // Refunding a transfer puts everyone back where they were, including returning the fee.
     @Test
     void refundRestoresBalances() {
         deposit(alice, 10000);
@@ -139,6 +142,7 @@ public class PaymentServiceTest {
         assertEquals(TransactionType.REVERSAL, refund.type());
         assertEquals(gbp(10000), ledger.getBalance(alice.id()));
         assertEquals(gbp(0), ledger.getBalance(bob.id()));
+        assertEquals(gbp(0), ledger.getBalance(fees.id()));
     }
 
     // =====================================================================
@@ -314,5 +318,143 @@ public class PaymentServiceTest {
         assertThrows(ValidationException.class, () -> service.refund(withdrawal.id(), newKey()));
     }
 
+    // ---------- Fees ----------
+    // Policy: the RECEIVER pays. The fee is 1% of the amount, rounded UP to the next penny,
+    // with a minimum of 20p. The sender is debited exactly the amount they chose to send.
 
+    // The sender pays exactly what they asked to send, nothing more.
+    @Test
+    void senderIsDebitedExactlyTheAmount() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 3000);
+
+        assertEquals(gbp(7000), ledger.getBalance(alice.id()));
+    }
+
+    // The fee comes out of what the receiver gets: 1% of 3000 is 30.
+    @Test
+    void receiverGetsAmountMinusFee() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 3000);
+
+        assertEquals(gbp(2970), ledger.getBalance(bob.id()));
+    }
+
+    // The business's fees account collects the fee.
+    @Test
+    void feesAccountCollectsTheFee() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 3000);
+
+        assertEquals(gbp(30), ledger.getBalance(fees.id()));
+    }
+
+    // The transfer and its fee are ONE atomic transaction with three entries, not two separate postings.
+    @Test
+    void transferAndFeeAreOneTransaction() {
+        deposit(alice, 10000);
+
+        Transaction transferTx = transfer(alice, bob, 3000);
+
+        assertEquals(3, transferTx.entries().size());
+        assertEquals(TransactionType.TRANSFER, transferTx.type());
+    }
+
+    // No money is created or lost: what left Alice is exactly what Bob and the fees account gained.
+    @Test
+    void feeConservesMoney() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 3000);
+
+        long total = ledger.getBalance(alice.id()).amount()
+                + ledger.getBalance(bob.id()).amount()
+                + ledger.getBalance(fees.id()).amount();
+        assertEquals(10000, total);
+    }
+
+    // A fee above the minimum that's an exact 1%: 1% of 2500 is 25.
+    @Test
+    void feeIsOnePercent() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 2500);
+
+        assertEquals(gbp(25), ledger.getBalance(fees.id()));
+        assertEquals(gbp(2475), ledger.getBalance(bob.id()));
+    }
+
+    // Fractions of a penny round UP: 1% of 2550 is 25.5, so the fee is 26.
+    @Test
+    void feeRoundsUpToNextPenny() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 2550);
+
+        assertEquals(gbp(26), ledger.getBalance(fees.id()));
+        assertEquals(gbp(2524), ledger.getBalance(bob.id()));
+    }
+
+    // Small transfers pay the 20p minimum: 1% of 1000 is only 10.
+    @Test
+    void minimumFeeApplies() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 1000);
+
+        assertEquals(gbp(20), ledger.getBalance(fees.id()));
+        assertEquals(gbp(980), ledger.getBalance(bob.id()));
+    }
+
+    // If the amount only covers the fee, the receiver would get nothing, so it's rejected.
+    @Test
+    void amountEqualToFeeIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> transfer(alice, bob, 20));
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(fees.id()));
+    }
+
+    // Below the fee, the receiver would be DEBITED: paying to receive money. Rejected.
+    @Test
+    void amountBelowFeeIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> transfer(alice, bob, 10));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // The smallest allowed transfer is one penny more than the minimum fee.
+    @Test
+    void smallestAllowedTransfer() {
+        deposit(alice, 10000);
+
+        transfer(alice, bob, 21);
+
+        assertEquals(gbp(1), ledger.getBalance(bob.id()));
+        assertEquals(gbp(20), ledger.getBalance(fees.id()));
+    }
+
+    // The payoff of receiver-pays: a customer can send their entire balance.
+    @Test
+    void senderCanSendEntireBalance() {
+        deposit(alice, 5000);
+
+        transfer(alice, bob, 5000);
+
+        assertEquals(gbp(0), ledger.getBalance(alice.id()));
+        assertEquals(gbp(4950), ledger.getBalance(bob.id()));
+    }
+
+    // The fees account is a business account, so customers can't transfer into it directly.
+    @Test
+    void transferToFeesAccountIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> transfer(alice, fees, 1000));
+    }
 }
