@@ -65,6 +65,10 @@ public class InMemoryLedger implements ILedger{
             throw new ValidationException("Only adjustments can set effectiveAt; other transactions are posted now");
         }
 
+        if (request.reversesId() != null && !transactions.containsKey(request.reversesId())) {
+            throw new TransactionNotFoundException("Transaction (" + request.reversesId() + ") cannot be found.");
+        }
+
         UUID transactionId = UUID.randomUUID();
         List<Entry> entries = new ArrayList<>();
         for (EntryRequest eRequest: request.entries()) {
@@ -76,7 +80,7 @@ public class InMemoryLedger implements ILedger{
         checkBalanced(entries);
         checkSufficientFunds(entries);
 
-        Transaction transaction = new Transaction(transactionId, request.idempotencyKey(), request.description(), request.type(), ((request.effectiveAt() != null) ? request.effectiveAt() : Instant.now()), entries, null);
+        Transaction transaction = new Transaction(transactionId, request.idempotencyKey(), request.description(), request.type(), ((request.effectiveAt() != null) ? request.effectiveAt() : Instant.now()), entries, request.reversesId());
         addTransaction(transaction);
         requestByIdempotencyKey.put(request.idempotencyKey(), request);
         return transaction;
@@ -86,14 +90,14 @@ public class InMemoryLedger implements ILedger{
     public synchronized Transaction reverseTransaction(UUID transactionId, String idempotencyKey) {
         Transaction existing = transactionsByIdempotencyKey.get(idempotencyKey);
         if (existing != null) {
-            if (!transactionId.equals(existing.reversesId())) {
+            if (existing.type() != TransactionType.REVERSAL || !transactionId.equals(existing.reversesId())) {
                 throw new IdempotencyConflictException(
                         "Idempotency key " + idempotencyKey + " was already used for a different request");
             }
             return existing;
         }
         for (Transaction transaction: transactions.values()) {
-            if (transactionId.equals(transaction.reversesId())) return transaction;
+            if (transaction.type() == TransactionType.REVERSAL && transactionId.equals(transaction.reversesId())) return transaction;
         }
 
         Transaction transaction = transactions.get(transactionId);

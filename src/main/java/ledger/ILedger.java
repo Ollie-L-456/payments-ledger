@@ -12,6 +12,7 @@ import ledger.exceptions.UnbalancedTransactionException;
 import ledger.exceptions.IdempotencyConflictException;
 import ledger.exceptions.AccountNotActiveException;
 import ledger.exceptions.ValidationException;
+import ledger.exceptions.TransactionNotFoundException;
 
 /**
  * A double-entry ledger. This is the only way money moves.
@@ -26,6 +27,7 @@ public interface ILedger {
     /**
      * Atomically posts a balanced transaction.
      * Idempotent: posting the same idempotencyKey again returns the original transaction.
+     * If the request has a reversesId, the new transaction is linked to that earlier transaction.
      *
      * @throws UnbalancedTransactionException if entries don't sum to zero per currency
      * @throws AccountNotFoundException if an account id is unknown
@@ -34,6 +36,7 @@ public interface ILedger {
      * @throws IdempotencyConflictException if the idempotency key was already used for a different request
      * @throws ValidationException if a transaction uses effective at and the transaction type is not an "Adjustment"
      * @throws AccountNotActiveException if the account is not active.
+     * @throws TransactionNotFoundException if reversesId names a transaction that doesn't exist
      */
     Transaction postTransaction(PostTransactionRequest request);
 
