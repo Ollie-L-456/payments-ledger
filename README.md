@@ -18,6 +18,7 @@ I wanted to understand how payment companies make sure money is never created or
 - Intentionally excluded a balance field in Account to limit potential scams from anyone able to change an account field.
 - **Reversal, not edits:** entries are append-only; so mistakes are corrected by posting a inverse transaction.
 - **Historical Balances:** Can get the balance of an account at a certain date.
+- **Account status:** accounts can be frozen or closed; non-active accounts can't send or receive money, but their history stays readable." Also add a design decision: status is enforced in the ledger, and status changes are separate methods so illegal moves like reopening can't be expressed.
 
 ## Planned API
 | Method | Endpoint | Description |
