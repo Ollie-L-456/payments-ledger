@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -16,6 +17,7 @@ import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.TransactionNotFoundException;
 import ledger.exceptions.UnbalancedTransactionException;
 import ledger.exceptions.IdempotencyConflictException;
+import ledger.exceptions.ValidationException;
 
 public class InMemoryLedgerTest {
 
@@ -49,11 +51,15 @@ public class InMemoryLedgerTest {
 
     // Money arrives from outside: the bank's cash goes up (debit) and the business owes the customer (credit).
     private Transaction deposit(Account customer, long amount) {
-        return depositAt(customer, amount, null);
+        return post(null, TransactionType.DEPOSIT,
+                new EntryRequest(bank.id(), amount),
+                new EntryRequest(customer.id(), -amount));
     }
 
+    // Inserts a deposit-shaped entry at a chosen time. Only ADJUSTMENTs may be backdated,
+    // so this is how tests build up history.
     private Transaction depositAt(Account customer, long amount, Instant effectiveAt) {
-        return post(effectiveAt, TransactionType.DEPOSIT,
+        return post(effectiveAt, TransactionType.ADJUSTMENT,
                 new EntryRequest(bank.id(), amount),
                 new EntryRequest(customer.id(), -amount));
     }
@@ -451,5 +457,76 @@ public class InMemoryLedgerTest {
                 new EntryRequest(bob.id(), -100)));
 
         assertThrows(IdempotencyConflictException.class, () -> ledger.postTransaction(other));
+    }
+
+    // ---------- 9. Backdating ----------
+
+    // Customer transactions happen "now": a deposit dated in the past is rejected and moves nothing.
+    @Test
+    void backdatedDepositIsRejected() {
+        assertThrows(ValidationException.class, () -> post(JAN_1, TransactionType.DEPOSIT,
+                new EntryRequest(bank.id(), 5000),
+                new EntryRequest(alice.id(), -5000)));
+
+        assertEquals(gbp(0), ledger.getBalance(alice.id()));
+    }
+
+    // A backdated transfer could make a past balance negative, so it's rejected.
+    @Test
+    void backdatedTransferIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> post(JAN_1, TransactionType.TRANSFER,
+                new EntryRequest(alice.id(), 3000),
+                new EntryRequest(bob.id(), -3000)));
+
+        assertEquals(gbp(10000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // A future-dated transfer would make today's balance wrong; scheduling is a separate feature.
+    @Test
+    void futureDatedTransferIsRejected() {
+        deposit(alice, 10000);
+        Instant tomorrow = Instant.now().plus(Duration.ofDays(1));
+
+        assertThrows(ValidationException.class, () -> post(tomorrow, TransactionType.TRANSFER,
+                new EntryRequest(alice.id(), 3000),
+                new EntryRequest(bob.id(), -3000)));
+    }
+
+    // Operators can still backdate corrections, and historical balances reflect them.
+    @Test
+    void adjustmentCanBeBackdated() {
+        Transaction adjustment = depositAt(alice, 5000, JAN_1);
+
+        assertEquals(JAN_1, adjustment.effectiveAt());
+        assertEquals(gbp(5000), ledger.getBalanceAsOf(alice.id(), JAN_15));
+    }
+
+    // With no effectiveAt, any type is posted "now" exactly as before.
+    @Test
+    void undatedTransactionIsPostedNow() {
+        Instant before = Instant.now();
+
+        Transaction depositTx = deposit(alice, 5000);
+
+        assertEquals(TransactionType.DEPOSIT, depositTx.type());
+        assertTrue(!depositTx.effectiveAt().isBefore(before));
+        assertEquals(gbp(5000), ledger.getBalance(alice.id()));
+    }
+
+    // A rejected backdated request must not use up its idempotency key: the caller can fix the date and retry.
+    @Test
+    void rejectedBackdatedRequestDoesNotUseUpKey() {
+        List<EntryRequest> entries = List.of(
+                new EntryRequest(bank.id(), 5000),
+                new EntryRequest(alice.id(), -5000));
+
+        assertThrows(ValidationException.class, () -> ledger.postTransaction(
+                new PostTransactionRequest(TransactionType.DEPOSIT, "key-1", "deposit", JAN_1, entries)));
+        ledger.postTransaction(new PostTransactionRequest(TransactionType.DEPOSIT, "key-1", "deposit", null, entries));
+
+        assertEquals(gbp(5000), ledger.getBalance(alice.id()));
     }
 }

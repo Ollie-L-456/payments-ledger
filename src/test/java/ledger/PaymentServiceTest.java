@@ -47,7 +47,7 @@ public class PaymentServiceTest {
 
     // Builds a transfer request with a fresh key and no backdating.
     private TransferRequest transferRequest(Account from, Account to, Money amount) {
-        return new TransferRequest(newKey(), from.id(), to.id(), amount, "Test transfer", null);
+        return new TransferRequest(newKey(), from.id(), to.id(), amount, "Test transfer");
     }
 
     private Transaction transfer(Account from, Account to, long amount) {
@@ -222,7 +222,7 @@ public class PaymentServiceTest {
     @Test
     void blankIdempotencyKeyIsRejected() {
         deposit(alice, 10000);
-        TransferRequest request = new TransferRequest("  ", alice.id(), bob.id(), gbp(1000), "No key", null);
+        TransferRequest request = new TransferRequest("  ", alice.id(), bob.id(), gbp(1000), "No key");
 
         assertThrows(ValidationException.class, () -> service.transfer(request));
     }
