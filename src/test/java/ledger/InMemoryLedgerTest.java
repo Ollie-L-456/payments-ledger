@@ -687,4 +687,67 @@ public class InMemoryLedgerTest {
     void freezingUnknownAccountThrows() {
         assertThrows(AccountNotFoundException.class, () -> ledger.freezeAccount(UUID.randomUUID()));
     }
+
+    // ---------- 11. Linked transactions (reversesId) ----------
+
+    // A posted transaction can point back at the one it partly undoes, and the ledger stores the link.
+    @Test
+    void postedTransactionKeepsItsLink() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+
+        Transaction linked = ledger.postTransaction(new PostTransactionRequest(
+                TransactionType.PARTIAL_REFUND, "refund-1", "partial refund", null, List.of(
+                        new EntryRequest(bob.id(), 1000),
+                        new EntryRequest(alice.id(), -1000)),
+                payment.id()));
+
+        assertEquals(payment.id(), linked.reversesId());
+    }
+
+    // A link must point at a real transaction.
+    @Test
+    void linkToUnknownTransactionIsRejected() {
+        deposit(alice, 10000);
+
+        assertThrows(TransactionNotFoundException.class, () -> ledger.postTransaction(new PostTransactionRequest(
+                TransactionType.PARTIAL_REFUND, "refund-1", "partial refund", null, List.of(
+                        new EntryRequest(alice.id(), 1000),
+                        new EntryRequest(bob.id(), -1000)),
+                UUID.randomUUID())));
+    }
+
+    // A linked partial refund is not a full reversal: reverseTransaction must still create a real one,
+    // not hand back the partial refund as if the transaction were already reversed.
+    @Test
+    void linkedPartialRefundDoesNotCountAsReversal() {
+        deposit(alice, 10000);
+        deposit(bob, 5000);   // so Bob can afford the full reversal on top of the partial refund
+        Transaction payment = pay(alice, bob, 3000);
+        Transaction partial = ledger.postTransaction(new PostTransactionRequest(
+                TransactionType.PARTIAL_REFUND, "refund-1", "partial refund", null, List.of(
+                        new EntryRequest(bob.id(), 1000),
+                        new EntryRequest(alice.id(), -1000)),
+                payment.id()));
+
+        Transaction reversal = ledger.reverseTransaction(payment.id(), "reverse-1");
+
+        assertTrue(!reversal.id().equals(partial.id()));
+        assertEquals(TransactionType.REVERSAL, reversal.type());
+    }
+
+    // A partial refund's key can't be reused to reverse the same transaction.
+    @Test
+    void partialRefundKeyReusedForReversalIsConflict() {
+        deposit(alice, 10000);
+        Transaction payment = pay(alice, bob, 3000);
+        ledger.postTransaction(new PostTransactionRequest(
+                TransactionType.PARTIAL_REFUND, "shared-key", "partial refund", null, List.of(
+                        new EntryRequest(bob.id(), 1000),
+                        new EntryRequest(alice.id(), -1000)),
+                payment.id()));
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> ledger.reverseTransaction(payment.id(), "shared-key"));
+    }
 }

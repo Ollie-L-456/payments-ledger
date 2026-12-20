@@ -10,6 +10,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import ledger.exceptions.CurrencyMismatchException;
+import ledger.exceptions.TransactionNotFoundException;
+import ledger.exceptions.IdempotencyConflictException;
 import ledger.exceptions.InsufficientFundsException;
 import ledger.exceptions.ValidationException;
 
@@ -456,5 +458,258 @@ public class PaymentServiceTest {
         deposit(alice, 10000);
 
         assertThrows(ValidationException.class, () -> transfer(alice, fees, 1000));
+    }
+
+    // ---------- Partial refunds ----------
+    // Policy: a partial refund moves part of a transfer back from the receiver to the sender.
+    // The fee is NOT returned. In total, partial refunds can't exceed what the receiver actually
+    // got (amount - fee). Full and partial refunds don't mix: once one kind is used, the other is refused.
+    //
+    // All tests below start from: Alice deposits 10000, then sends Bob 3000.
+    // Bob receives 2970, the fees account keeps 30, Alice has 7000.
+
+    private Transaction partialRefund(Transaction original, long amount) {
+        return service.partialRefund(original.id(), gbp(amount), newKey());
+    }
+
+    private Transaction aliceSendsBob3000() {
+        deposit(alice, 10000);
+        return transfer(alice, bob, 3000);
+    }
+
+    // The refunded amount goes from the receiver back to the sender.
+    @Test
+    void partialRefundMovesMoneyBackToSender() {
+        Transaction payment = aliceSendsBob3000();
+
+        partialRefund(payment, 1000);
+
+        assertEquals(gbp(8000), ledger.getBalance(alice.id()));
+        assertEquals(gbp(1970), ledger.getBalance(bob.id()));
+    }
+
+    // The business keeps its fee on partial refunds.
+    @Test
+    void partialRefundKeepsTheFee() {
+        Transaction payment = aliceSendsBob3000();
+
+        partialRefund(payment, 1000);
+
+        assertEquals(gbp(30), ledger.getBalance(fees.id()));
+    }
+
+    // It's recorded as its own type, so statements can show "Partial refund", not "Reversal".
+    @Test
+    void partialRefundIsRecordedAsPartialRefund() {
+        Transaction payment = aliceSendsBob3000();
+
+        Transaction refundTx = partialRefund(payment, 1000);
+
+        assertEquals(TransactionType.PARTIAL_REFUND, refundTx.type());
+        assertEquals(2, refundTx.entries().size());
+    }
+
+    // Several partial refunds add up.
+    @Test
+    void multiplePartialRefundsAddUp() {
+        Transaction payment = aliceSendsBob3000();
+
+        partialRefund(payment, 1000);
+        partialRefund(payment, 1500);
+
+        assertEquals(gbp(9500), ledger.getBalance(alice.id()));
+        assertEquals(gbp(470), ledger.getBalance(bob.id()));
+    }
+
+    // Refunding exactly what the receiver got is allowed, and leaves them at zero.
+    @Test
+    void partialRefundUpToAmountReceivedIsAllowed() {
+        Transaction payment = aliceSendsBob3000();
+
+        partialRefund(payment, 2970);
+
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+        assertEquals(gbp(9970), ledger.getBalance(alice.id()));
+    }
+
+    // One refund can't exceed what the receiver got: 3000 was sent, but Bob only received 2970.
+    @Test
+    void partialRefundAboveAmountReceivedIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, 2971));
+        assertEquals(gbp(2970), ledger.getBalance(bob.id()));
+    }
+
+    // Nor can several refunds together: 2000 + 1000 = 3000 > 2970. Only the first goes through.
+    @Test
+    void partialRefundsCannotExceedAmountReceivedInTotal() {
+        Transaction payment = aliceSendsBob3000();
+        partialRefund(payment, 2000);
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, 1000));
+        assertEquals(gbp(970), ledger.getBalance(bob.id()));
+        assertEquals(gbp(9000), ledger.getBalance(alice.id()));
+    }
+
+    // Once everything has been refunded, even a 1p partial refund is rejected.
+    @Test
+    void nothingLeftToRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+        partialRefund(payment, 2970);
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, 1));
+    }
+
+    // Refunds of different transfers are tracked separately.
+    @Test
+    void partialRefundLimitIsPerTransfer() {
+        deposit(alice, 10000);
+        Transaction first = transfer(alice, bob, 3000);
+        Transaction second = transfer(alice, bob, 3000);
+
+        partialRefund(first, 2970);
+        partialRefund(second, 2970);
+
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // ---------- Partial refunds: validation ----------
+
+    @Test
+    void zeroPartialRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, 0));
+    }
+
+    @Test
+    void negativePartialRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, -500));
+        assertEquals(gbp(2970), ledger.getBalance(bob.id()));
+    }
+
+    @Test
+    void partialRefundInWrongCurrencyIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+
+        assertThrows(CurrencyMismatchException.class,
+                () -> service.partialRefund(payment.id(), new Money(1000, "USD"), newKey()));
+    }
+
+    @Test
+    void partialRefundOfUnknownTransactionThrows() {
+        assertThrows(TransactionNotFoundException.class,
+                () -> service.partialRefund(UUID.randomUUID(), gbp(1000), newKey()));
+    }
+
+    // Same allow-list as full refunds: only transfers can be refunded.
+    @Test
+    void partialRefundOfDepositIsRejected() {
+        Transaction depositTx = deposit(alice, 10000);
+
+        assertThrows(ValidationException.class, () -> partialRefund(depositTx, 1000));
+    }
+
+    // A refund can't itself be refunded.
+    @Test
+    void partialRefundOfPartialRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+        Transaction refundTx = partialRefund(payment, 1000);
+
+        assertThrows(ValidationException.class, () -> partialRefund(refundTx, 500));
+        assertThrows(ValidationException.class, () -> service.refund(refundTx.id(), newKey()));
+    }
+
+    @Test
+    void partialRefundWithoutKeyIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+
+        assertThrows(ValidationException.class,
+                () -> service.partialRefund(payment.id(), gbp(1000), null));
+    }
+
+    // If the receiver has already spent the money, the ledger's overdraft rule stops the refund.
+    @Test
+    void partialRefundReceiverCannotAffordIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+        withdraw(bob, 2500);
+
+        assertThrows(InsufficientFundsException.class, () -> partialRefund(payment, 1000));
+        assertEquals(gbp(470), ledger.getBalance(bob.id()));
+    }
+
+    // ---------- Partial refunds: idempotency ----------
+
+    // Retrying the same partial refund (same key, same amount) only refunds once.
+    @Test
+    void retriedPartialRefundOnlyRefundsOnce() {
+        Transaction payment = aliceSendsBob3000();
+        String key = newKey();
+
+        Transaction first = service.partialRefund(payment.id(), gbp(1000), key);
+        Transaction second = service.partialRefund(payment.id(), gbp(1000), key);
+
+        assertEquals(first.id(), second.id());
+        assertEquals(gbp(1970), ledger.getBalance(bob.id()));
+    }
+
+    // Reusing the key for a different amount is a conflict, as everywhere else.
+    @Test
+    void partialRefundKeyReusedForDifferentAmountIsConflict() {
+        Transaction payment = aliceSendsBob3000();
+        String key = newKey();
+        service.partialRefund(payment.id(), gbp(1000), key);
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> service.partialRefund(payment.id(), gbp(500), key));
+        assertEquals(gbp(1970), ledger.getBalance(bob.id()));
+    }
+
+    // ---------- Full and partial refunds don't mix ----------
+
+    // After a partial refund, a full refund would also return the fee and over-refund, so it's refused.
+    @Test
+    void fullRefundAfterPartialRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+        partialRefund(payment, 1000);
+
+        assertThrows(ValidationException.class, () -> service.refund(payment.id(), newKey()));
+        assertEquals(gbp(1970), ledger.getBalance(bob.id()));
+    }
+
+    // After a full refund there's nothing left to partially refund.
+    @Test
+    void partialRefundAfterFullRefundIsRejected() {
+        Transaction payment = aliceSendsBob3000();
+        service.refund(payment.id(), newKey());
+
+        assertThrows(ValidationException.class, () -> partialRefund(payment, 1000));
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // Retrying a refund that used up the whole amount must return the original, not fail the limit check.
+    @Test
+    void retriedPartialRefundOfFullAmountReturnsOriginal() {
+        Transaction payment = aliceSendsBob3000();
+        String key = newKey();
+
+        Transaction first = service.partialRefund(payment.id(), gbp(2970), key);
+        Transaction second = service.partialRefund(payment.id(), gbp(2970), key);
+
+        assertEquals(first.id(), second.id());
+        assertEquals(gbp(0), ledger.getBalance(bob.id()));
+    }
+
+    // The partial refund records which transfer it belongs to.
+    @Test
+    void partialRefundIsLinkedToItsTransfer() {
+        Transaction payment = aliceSendsBob3000();
+
+        Transaction refundTx = partialRefund(payment, 1000);
+
+        assertEquals(payment.id(), refundTx.reversesId());
     }
 }
