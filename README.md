@@ -73,8 +73,10 @@ Errors use the standard [Problem Details](https://www.rfc-editor.org/rfc/rfc9457
 - **Concurrency:** `InMemoryLedger`'s public methods are `synchronized`, so each operation (validate, check funds, post) runs as one indivisible step. A database implementation would use database transactions and row locks instead.
 
 ## Status
-The core ledger and payment service are built and tested (62 JUnit tests).
-The HTTP API is the next milestone; the endpoints below are planned.
+The core ledger and payment service are built and tested (124 JUnit tests).
+The HTTP API is complete 
+The database-backed ledger is next.
+Test count: 141 (124 unit tests plus 17 API tests).
 
 ## Running locally
 ./gradlew bootRun
