@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 import ledger.Money;
 import ledger.PaymentService;
 import ledger.Transaction;
+import ledger.TransferRequest;
 
 @RestController
 public class PaymentController {
@@ -27,5 +28,27 @@ public class PaymentController {
         Money amount = new Money(request.amount(), request.currency());
         Transaction transaction = paymentService.deposit(request.accountId(), amount, idempotencyKey, request.description());
         return TransactionResponse.from(transaction);
+    }
+
+    @PostMapping("/withdrawals")
+    @ResponseStatus(HttpStatus.CREATED)
+    public TransactionResponse withdraw(@RequestHeader("Idempotency-Key") String idempotencyKey,
+                                        @RequestBody WithdrawalRequest request) {
+        Money amount = new Money(request.amount(), request.currency());
+        Transaction transaction = paymentService.withdraw(request.accountId(), amount, idempotencyKey, request.description());
+        return TransactionResponse.from(transaction);
+    }
+
+    @PostMapping("/transfers")
+    @ResponseStatus(HttpStatus.CREATED)
+    public TransactionResponse transfer(@RequestHeader("Idempotency-Key") String idempotencyKey,
+                                        @RequestBody CreateTransferRequest request) {
+        TransferRequest transfer = new TransferRequest(
+                idempotencyKey,
+                request.senderAccountId(),
+                request.receiverAccountId(),
+                new Money(request.amount(), request.currency()),
+                request.description());
+        return TransactionResponse.from(paymentService.transfer(transfer));
     }
 }

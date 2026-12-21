@@ -12,6 +12,7 @@ public record TransactionResponse(
         TransactionType type,
         String description,
         Instant effectiveAt,
+        UUID reversesId,
         List<EntryResponse> entries) {
 
     public static TransactionResponse from(Transaction transaction) {
@@ -19,6 +20,6 @@ public record TransactionResponse(
                 .map(EntryResponse::from)
                 .toList();
         return new TransactionResponse(transaction.id(), transaction.type(), transaction.description(),
-                transaction.effectiveAt(), entries);
+                transaction.effectiveAt(), transaction.reversesId(), entries);
     }
 }
