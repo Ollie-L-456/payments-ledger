@@ -1,8 +1,6 @@
-# payments-ledger
-A double-entry payments ledger API in Java, with atomic transfers, idempotency keys, and concurrency-safe balances.
 # Payments Ledger API
 
-A double-entry payments ledger API built with Java 21, with atomic transactions, idempotency keys and overdraft protection.
+A double-entry payments ledger API built with Java 21 and Spring Boot, with atomic transactions, idempotency keys, overdraft protection and a database-backed ledger.
 
 ## Why I built this
 I wanted to understand how payment companies make sure money is never created or lost, even under retries and concurrent requests. I also wanted to learn how to implement APIs and better develop my understanding of git and github.
@@ -18,7 +16,8 @@ I wanted to understand how payment companies make sure money is never created or
 - Intentionally excluded a balance field in Account to limit potential scams from anyone able to change an account field.
 - **Reversal, not edits:** entries are append-only; so mistakes are corrected by posting a inverse transaction.
 - **Historical Balances:** Can get the balance of an account at a certain date.
-- **Account status:** accounts can be frozen or closed; non-active accounts can't send or receive money, but their history stays readable." Also add a design decision: status is enforced in the ledger, and status changes are separate methods so illegal moves like reopening can't be expressed.
+- **Account status:** accounts can be frozen or closed; non-active accounts can't send or receive money, but their history stays readable.
+- **Persistent storage:** accounts and transactions are saved to a database (H2 via Spring Data JPA), so data survives restarts.
 
 ## API
 
@@ -69,25 +68,38 @@ Errors use the standard [Problem Details](https://www.rfc-editor.org/rfc/rfc9457
 - **Account types follow accounting conventions.** Customer accounts are `LIABILITY` (money the business owes them); the bank's cash is an `ASSET`. Balances are shown with their natural sign via `AccountType.toNormalBalance`.
 - **Transaction types are an enum stored by the ledger.** A generic metadata map would be more flexible, but an enum is type-checked and makes statements and reports simple. Helps prevent invalid transactions.
 - **Refunds use an allow-list.** Only `TRANSFER` transactions can be refunded, so new transaction types are non-refundable by default.
-- **Idempotency is enforced in the ledger.** It stores the original request for each key: same key + same request returns the original; same key + different request throws `IdempotencyConflictException`.
-- **Concurrency:** `InMemoryLedger`'s public methods are `synchronized`, so each operation (validate, check funds, post) runs as one indivisible step. A database implementation would use database transactions and row locks instead.
+- **Account status is enforced in the ledger.** Status changes are separate methods (`freezeAccount`, `unfreezeAccount`, `closeAccount`), so illegal moves like reopening a closed account can't be expressed.
+- **Idempotency is enforced in the ledger.** Same key + same request returns the original transaction; same key + different request throws `IdempotencyConflictException`. `InMemoryLedger` stores the original request for each key; `JpaLedger` compares a retry against the stored transaction (type, description, linked transaction and every entry), so it doesn't need a separate requests table. The idempotency key column is also `unique` in the database as a backstop.
+- **One interface, two ledgers.** `ILedger` has an in-memory implementation and a JPA one. The app uses `JpaLedger`; switching is a one-line change in `LedgerConfig`.
+- **Domain records are separate from database entities.** `Account`, `Transaction` and `Entry` stay immutable records; `AccountEntity`, `TransactionEntity` and `EntryEntity` handle the database mapping and convert with `fromDomain` / `toDomain`.
+- **Entries can't be edited in the database either.** Entry and transaction columns are `updatable = false`, matching the "reverse, never edit" rule.
+- **Concurrency:** `InMemoryLedger`'s public methods are `synchronized`, so each operation runs as one indivisible step. `JpaLedger` runs each operation in a database transaction (`@Transactional`), so a failed check saves nothing, but it does not lock rows yet: two withdrawals at the same moment could both pass the funds check. See "What I'd add next".
 
 ## Status
-The core ledger and payment service are built and tested (124 JUnit tests).
-The HTTP API is complete 
-The database-backed ledger is next.
-Test count: 141 (124 unit tests plus 17 API tests).
+The core ledger, payment service, HTTP API and database-backed ledger are complete.
+Test count: 217 (200 unit and database tests plus 17 API tests).
 
 ## Running locally
 ./gradlew bootRun
+
+## Storage
+Data is stored in an H2 file database under `data/` (ignored by git), so it survives restarts.
+The system `Bank` and `Fees` accounts are created on first start and reused after that.
+Tests use a separate in-memory database (`src/test/resources/application.properties`), so they never touch real data.
 
 ## Testing
 The tests were written before each feature. They cover:
 - **Ledger:** balances, multi-entry transactions, unbalanced and single-entry rejection, overdrafts, idempotent retries and key conflicts, reversals (including no double refunds), and balances and entries over time.
 - **Payment service:** deposits, withdrawals, transfers and refunds, plus validation of amounts, currencies, account types and idempotency keys.
+- **Contract tests:** the 58 ledger tests live in an abstract `LedgerContractTest` and run against both `InMemoryLedger` and `JpaLedger`, so both implementations must behave identically.
+- **Persistence:** entity mapping round trips, and repository queries against a real H2 database (balances as of a time, history between two times, idempotency key lookups and the unique constraint).
+- **API:** MockMvc tests for every endpoint and error status.
 - All tests require java 21, the Gradle wrapper is included.
 - All tests pass.
 
 ## What I'd add next
+- Row locking in `JpaLedger` (lock the account rows during a posting) so concurrent withdrawals can't overdraw an account
+- Reserved names or a separate flag for system accounts: they're currently found by name, so a customer account called "Bank" or "Fees" would clash with them
+- A production database such as PostgreSQL
 - Multi-currency support
 - Authentication
