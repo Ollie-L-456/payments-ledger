@@ -75,7 +75,7 @@ Errors use the standard [Problem Details](https://www.rfc-editor.org/rfc/rfc9457
 ## Status
 The core ledger and payment service are built and tested (124 JUnit tests).
 The HTTP API is complete 
-The database-backed ledger is next.
+The database-backed ledger is complete.
 Test count: 141 (124 unit tests plus 17 API tests).
 
 ## Running locally
