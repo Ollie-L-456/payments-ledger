@@ -5,14 +5,18 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import ledger.persistence.JpaLedger;
+import ledger.persistence.AccountRepository;
+import ledger.persistence.TransactionRepository;
+
 @Configuration
 public class LedgerConfig {
 
     private static final Logger log = LoggerFactory.getLogger(LedgerConfig.class);
 
     @Bean
-    public ILedger ledger() {
-        return new InMemoryLedger();
+    public ILedger ledger(AccountRepository accounts, TransactionRepository transactions) {
+        return new JpaLedger(accounts, transactions);
     }
 
     @Bean
