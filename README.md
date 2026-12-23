@@ -73,7 +73,7 @@ Errors use the standard [Problem Details](https://www.rfc-editor.org/rfc/rfc9457
 - **One interface, two ledgers.** `ILedger` has an in-memory implementation and a JPA one. The app uses `JpaLedger`; switching is a one-line change in `LedgerConfig`.
 - **Domain records are separate from database entities.** `Account`, `Transaction` and `Entry` stay immutable records; `AccountEntity`, `TransactionEntity` and `EntryEntity` handle the database mapping and convert with `fromDomain` / `toDomain`.
 - **Entries can't be edited in the database either.** Entry and transaction columns are `updatable = false`, matching the "reverse, never edit" rule.
-- **Concurrency:** `InMemoryLedger`'s public methods are `synchronized`, so each operation runs as one indivisible step. `JpaLedger` runs each operation in a database transaction (`@Transactional`), so a failed check saves nothing, but it does not lock rows yet: two withdrawals at the same moment could both pass the funds check. See "What I'd add next".
+- **Concurrency:** `InMemoryLedger`'s public methods are `synchronized`, so each operation runs as one indivisible step. `JpaLedger` runs each operation in a database transaction (`@Transactional`), so a failed check saves nothing.
 
 ## Status
 The core ledger, payment service, HTTP API and database-backed ledger are complete.
