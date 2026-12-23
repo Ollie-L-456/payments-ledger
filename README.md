@@ -6,15 +6,15 @@ A double-entry payments ledger API built with Java 21 and Spring Boot, with atom
 I wanted to understand how payment companies make sure money is never created or lost, even under retries and concurrent requests. I also wanted to learn how to implement APIs and better develop my understanding of git and github.
 
 ## Features
-- **Double-entry bookkeeping:** every transaction's entries sum to 0, so money can only ever be moved, and neither created nor destroyed.
+- **Double-entry bookkeeping:** every transaction's debits and credits sum to zero.
 - **Deposits, withdrawals, transfers and refunds** through a `PaymentService`.
 - Create accounts and check balances
 - Transfer money between accounts using double-entry bookkeeping
 - Idempotent transfers via an `Idempotency-Key` header, so retries never double-charge. Reusing the same key for a different request is rejected so no conflicts arise.
-- Overdraft protection: Customer account balances cannot go below 0.
-- Amounts stored as integer minor units (pennies) to avoid floating-point errors
+- **Overdraft protection:** Withdrawals and transfers that exceed the balance are rejected. Simultaneous requests aren't fully protected yet (see What I'd add next).
+- Amounts stored as integer minor units (pence) to avoid floating-point errors
 - Intentionally excluded a balance field in Account to limit potential scams from anyone able to change an account field.
-- **Reversal, not edits:** entries are append-only; so mistakes are corrected by posting a inverse transaction.
+- **Reversal, not edits:** entries are append-only; so mistakes are corrected by posting an inverse transaction.
 - **Historical Balances:** Can get the balance of an account at a certain date.
 - **Account status:** accounts can be frozen or closed; non-active accounts can't send or receive money, but their history stays readable.
 - **Persistent storage:** accounts and transactions are saved to a database (H2 via Spring Data JPA), so data survives restarts.
@@ -64,7 +64,7 @@ Errors use the standard [Problem Details](https://www.rfc-editor.org/rfc/rfc9457
 ## Design decisions
 - **Double-entry:** every transfer writes a debit and a credit that sum to zero.
 - **Atomicity:** each transfer runs in a single database transaction.
-- **Balances are calculated:** Prevents scams from people changing an accounts balance, only through entries can balances be seen or changed.
+- **Balances are calculated:** Balances are calculated directly from entries so the balance cannot be directly edited. This prevents scams because any unauthorized changes have to be filed as transactions, which can be reversed if needed.
 - **Account types follow accounting conventions.** Customer accounts are `LIABILITY` (money the business owes them); the bank's cash is an `ASSET`. Balances are shown with their natural sign via `AccountType.toNormalBalance`.
 - **Transaction types are an enum stored by the ledger.** A generic metadata map would be more flexible, but an enum is type-checked and makes statements and reports simple. Helps prevent invalid transactions.
 - **Refunds use an allow-list.** Only `TRANSFER` transactions can be refunded, so new transaction types are non-refundable by default.
@@ -88,12 +88,12 @@ The system `Bank` and `Fees` accounts are created on first start and reused afte
 Tests use a separate in-memory database (`src/test/resources/application.properties`), so they never touch real data.
 
 ## Testing
-The tests were written before each feature. They cover:
+The Tests cover:
 - **Ledger:** balances, multi-entry transactions, unbalanced and single-entry rejection, overdrafts, idempotent retries and key conflicts, reversals (including no double refunds), and balances and entries over time.
 - **Payment service:** deposits, withdrawals, transfers and refunds, plus validation of amounts, currencies, account types and idempotency keys.
 - **Contract tests:** the 58 ledger tests live in an abstract `LedgerContractTest` and run against both `InMemoryLedger` and `JpaLedger`, so both implementations must behave identically.
 - **Persistence:** entity mapping round trips, and repository queries against a real H2 database (balances as of a time, history between two times, idempotency key lookups and the unique constraint).
-- **API:** MockMvc tests for every endpoint and error status.
+- **API:** MockMvc tests for most endpoints and error statuses; the 409 conflict and unfreeze aren't covered yet..
 - All tests require java 21, the Gradle wrapper is included.
 - All tests pass.
 
